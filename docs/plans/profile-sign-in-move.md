@@ -16,6 +16,14 @@ owner's decision of 3 December 2026 ("Tool removes them"): the MacBook's app
 starts again after the pilot while the fleet still runs there, and an old
 copy it could reach would be spent at its next refresh.
 
+Retire deletes sign-ins, so it is the most careful of the three. Its own
+rules: it deletes only items of profiles that are on the closed list **and**
+that the same bundle's import record shows as imported; it deletes by item
+name and reads no value; it has a dry mode that lists what it would delete,
+and that is what runs unless deletion is asked for; its typed confirmation
+names the profile's label, or the batch's name for more than one; and it
+says before the confirmation that there is no way back.
+
 This is red-list work by content: it handles every stored sign-in. The rules
 it is built under:
 
@@ -226,7 +234,11 @@ Matching is by id only.
 - A line that is not an id, or an id listed twice, stops the run.
 - An empty list stops the run.
 
-### 5.3 `cuw-signin-move export --list <file> --out <bundle>`
+### 5.3 `cuw-signin-move export --list <file> --out <bundle> --batch <name>`
+
+`--batch` names this bundle's set of profiles (`pilot`, `fleet`): letters,
+digits and dashes. The name goes into the bundle and from there into the
+import record, and it is what the owner types to retire the set (5.10).
 
 In this order; any failure stops the run with nothing written:
 
@@ -247,7 +259,8 @@ In this order; any failure stops the run with nothing written:
    partial file is removed.
 10. Check a last time that the app is not alive; if it is, remove the bundle
     and say so: a login may have rotated while it was being read.
-11. Print the counts by kind, the bundle's path and its SHA-256.
+11. Print the batch's name, the counts by kind, the bundle's path and its
+    SHA-256.
 
 ### 5.4 The bundle
 
@@ -261,8 +274,9 @@ salt, 12-byte nonce, then ciphertext and tag.
 - Salt and nonce: `SecRandomCopyBytes`.
 - Opening refuses an iteration count outside 1,000,000 to 20,000,000 before
   deriving anything, so a forged header cannot weaken or stall it.
-- The plaintext is one JSON document: format, the creation time, and per
-  profile the row, the items by kind, the flags and the redemption entry.
+- The plaintext is one JSON document: format, the batch's name, the creation
+  time, and per profile the row, the items by kind, the flags and the
+  redemption entry.
 
 Nothing but ciphertext and the header is ever written to disk.
 
@@ -281,9 +295,17 @@ with bundle id `com.claudeusagewidget.app`, or a process whose executable path
 ends in `Claude Usage.app/Contents/MacOS/Claude Usage`. A check that cannot
 run is a refusal. There is no flag that turns it off for the real stores.
 
-### 5.7 `cuw-signin-move import --in <bundle>`
+### 5.7 `cuw-signin-move import --in <bundle> --record <file>`
 
-1. Refuse if the app's process is alive.
+`--record` is where the import writes its **import record** when, and only
+when, the whole import has succeeded. The record is what `retire` later
+requires (5.10). It is a small JSON file with no secret and no label: the
+format, the batch's name, the bundle file's SHA-256, the time, and the ids
+of the profiles imported. The owner names its path (on the drive that goes
+back to the MacBook); the path must not exist.
+
+1. Refuse if the app's process is alive. Refuse if the record's path exists
+   or its folder cannot be written.
 2. Ask for the passphrase; open the bundle. Print its SHA-256.
 3. Preflight, everything before any write. The run stops, naming each
    problem, when:
@@ -312,13 +334,16 @@ run is a refusal. There is no flag that turns it off for the real stores.
    new rows and flags, for up to 30 seconds. The daemon gives no answer at
    write time (see CLAUDE.md, "Preferences degradation"); the file is the
    only witness.
-7. **Any failure in 5 or 6 undoes this run**: every item it created is
+7. Write the import record with `O_CREAT|O_EXCL`, flush it and read it back.
+   It is the last write, so a record exists only for an import that is
+   whole.
+8. **Any failure in 5, 6 or 7 undoes this run**: every item it created is
    deleted, the roster and flags are put back to the bytes read in the
-   preflight, and the output says the import did not happen. Redemption
-   entries already merged are left; they are one-way tags that can only make
-   the app more careful.
-8. Print what was imported. Then ask: type `remove` to delete the bundle
-   file. Anything else keeps it.
+   preflight, a partly written record is removed, and the output says the
+   import did not happen. Redemption entries already merged are left; they
+   are one-way tags that can only make the app more careful.
+9. Print what was imported and where the record is. Then ask: type `remove`
+   to delete the bundle file. Anything else keeps it.
 
 The import never makes a profile active, never writes a tool's live login and
 never changes a row that was already there.
@@ -347,42 +372,70 @@ only there, because no real store can be reached. It exists for the tests
 and for a rehearsal with invented data. Codex homes are looked for under
 `<dir>/.codex-accounts/` there.
 
-### 5.10 `cuw-signin-move retire --list <file>`
+### 5.10 `cuw-signin-move retire --list <file> --record <file> [--delete]`
 
 Run on the Mac the profiles were exported from, after they are seen working
 on the other Mac. It deletes the listed profiles' stored sign-ins from this
-Mac, so nothing here can spend them. It is the only command that deletes, and
-it never reads a value.
+Mac, so nothing here can spend them. It is the only command that deletes. It
+deletes by item name and never reads a value: no call it makes asks
+`security` for a password.
+
+**Without `--delete` it is the dry mode.** It makes every check below, prints
+what it would delete, item by item, by name, and deletes nothing. The hand
+steps run it dry first. One profile, or one named batch, is retired per run.
 
 1. Refuse if the app's process is alive.
-2. Read the settings both ways and compare. Read and match the list by the
-   export's rules (5.2): an id that matches no profile stops the run.
-3. Refuse a listed profile that owns a live login. The app adopts a tool's
+2. Read the settings both ways and compare. Read the list by the export's
+   rules (5.2): an id that matches no profile stops the run. Read the import
+   record (5.7): a file that is missing, does not parse or is not that format
+   stops the run.
+3. Decide what is retired. Nothing is deleted unless every one of these
+   holds for a profile:
+   - its id is an active line on the list;
+   - the import record names its id as imported.
+
+   A listed profile the record does not name is **refused and named, and the
+   run stops with nothing deleted**: the list and the record disagree. A
+   profile the record names that is not on the list is left alone and named;
+   that is how one profile of a batch is retired by itself.
+4. Refuse a listed profile that owns a live login. The app adopts a tool's
    live login back into the profile whose account stamp matches it
    (`adoptSystemLoginByIdentity`, `adoptCodexLoginByAccountId`), which would
    put a sign-in back. The refusal says: make another profile active first.
-4. Print the plan and what it means: these profiles lose their sign-in on
-   this Mac, there is no undo, and it is only right once they work on the
-   other Mac. Ask the owner to type the number of profiles.
-5. For each listed profile, delete each of the five kinds and each `-v3bak`
+   The tools' own live logins are never touched.
+5. Print the plan: the batch's name and the bundle's SHA-256 from the
+   record; each profile by label and kind; under it each item that exists
+   for it, by its item name (`com.claudewidget.<kind>-<id>`, found without
+   `-w`), and, for a Codex profile, its own-home file (step 8). In the dry
+   mode the run ends here, saying that nothing was deleted.
+6. With `--delete`, say in plain words before asking: these profiles lose
+   their sign-in on this Mac; there is no way back; the copy on the other
+   Mac is then the only one. Then the typed confirmation: for one profile,
+   its label, exactly; for more than one, the batch's name. Anything else
+   ends the run with nothing deleted.
+7. For each profile, delete each of the five kinds and each `-v3bak` by name
    (`security delete-generic-password -s … -a profile-credential`; exit 44
-   means it was not there). Then check that each is absent, without `-w`.
-6. For a listed Codex profile whose row has a `codexHomePath`: delete
-   `<that path>/auth.json`. It is a second copy of the same sign-in, and
-   `codex` run in that home would spend it. Only when the path, resolved,
-   lies inside `~/.codex-accounts/`, is not the default Codex home, and the
-   file is a regular file and not a link; otherwise it is left and named.
-   Nothing else in the home is touched.
-7. The rows, the flags, the pointers and the record on this Mac stay as they
-   are. A profile with no sign-in is skipped by the app's sweep and by the
-   auto-switch (`MenuBarManager.sweepPopulation`, `candidateRejection`:
-   both need `hasUsageCredentials`). The owner deletes the rows in the app
-   when he likes.
-8. Print, per profile, how many items went. Anything that could not be
-   deleted is named by profile and kind and the run ends with an error.
+   means it was not there). Only names built from a listed profile's id by
+   the app's own naming are ever passed. Then check that each is absent.
+8. For a listed Codex profile whose row has a `codexHomePath`: delete
+   `<that path>/auth.json`, without reading it. It is a second copy of the
+   same sign-in, and `codex` run in that home would spend it. Only when all
+   of these hold; otherwise the file is left and named: the path, resolved,
+   lies inside `~/.codex-accounts/`; it is not the default Codex home; no
+   profile that is not being retired has the same `codexHomePath`; the file
+   is a regular file and not a link. Nothing else in the home is touched.
+9. The rows, the flags, the pointers and the redeemed-logins record on this
+   Mac stay as they are. A profile with no sign-in is skipped by the app's
+   sweep and by the auto-switch (`MenuBarManager.sweepPopulation`,
+   `candidateRejection`: both need `hasUsageCredentials`). The owner deletes
+   the rows in the app when he likes.
+10. Print, per profile, the item names that went and their count. Anything
+    that could not be deleted is named by profile and kind and the run ends
+    with an error.
 
-It cannot check that the profiles work on the other Mac. That is the owner's
-check, and the typed confirmation says so.
+It cannot check that the profiles work on the other Mac. The import record
+says they were imported whole; that they work is the owner's check, and the
+text before the confirmation says so.
 
 ## 6. Output and secrets
 
@@ -390,12 +443,15 @@ check, and the typed confirmation says so.
   (masked label or short id), a kind, a count, a path or a status code. It has
   no way to take a credential string.
 - Errors are an enum whose cases carry the same things and nothing else.
+- Addresses: a label, and a part of a file path, that contains `@` is printed
+  as `(address hidden)` by every command unless `--show-addresses` is given
+  (two Codex home folders are named after an address).
 - `security` runs with its output captured. Its stdout is the value on a read
   and is never printed. Its stderr is never printed either; only its exit
   status is reported.
 - No log file, no `os_log`, no temporary file. The only files the tool
-  creates are the bundle, the template, and on import the Studio's record
-  when it had none.
+  creates are the bundle, the template, the import record, and on import the
+  Studio's redeemed-logins record when it had none.
 
 **A secret on a command line, stated plainly.** The import writes each item
 with `security add-generic-password … -w <value>`, exactly as the app does on
@@ -450,12 +506,26 @@ next run's setup deletes by the same command.
    existing item; a duplicate account; a damaged record.
 7. Rollback: a write that fails part-way leaves the target as it was.
 8. The login tag against a value computed with `/usr/bin/shasum`.
-9. Retire: the listed profiles' items of every kind and their `-v3bak` are
-   gone; a planted profile that is not listed keeps every item, byte for
-   byte; a listed profile that owns a live login is refused and nothing is
-   deleted; the app alive is refused; a Codex home's `auth.json` goes, its
-   other files stay; a `codexHomePath` outside `.codex-accounts`, the default
-   home, and a link in place of the file are each left alone.
+9. Retire, on the throwaway keychain with invented items:
+   - it deletes exactly the set that is listed and in the import record:
+     every kind and every `-v3bak` of those profiles is gone, and every
+     other item in the keychain still reads back equal;
+   - **control, a profile off the list**: a planted profile that the record
+     names and the list does not keeps every item, and is named as left;
+   - **control, a listed profile with no import record**: the run stops,
+     names it, and deletes nothing, for the other listed profiles too;
+   - the dry mode deletes nothing and prints each item name it would delete;
+   - a wrong typed label, and a wrong batch name, delete nothing;
+   - a listed profile that owns a live login is refused; the app alive is
+     refused; a missing or damaged record is refused;
+   - a Codex profile's own-home `auth.json`, in an invented folder the test
+     makes, goes and its other files stay; a `codexHomePath` outside
+     `.codex-accounts`, the default home, a home another profile shares, and
+     a link in place of the file are each left alone;
+   - the calls it makes to `security` are recorded and none carries `-w` or
+     `-g`.
+10. The import record: written only after a whole import; absent after a
+    failed one; a path that exists is refused before anything is written.
 
 The real preferences path (the daemon) is not exercised by the tests: they
 would have to write a domain under the user's Library. It is the smallest
@@ -474,12 +544,13 @@ fifteen minutes.**
 
 1. MacBook: `profiles --template`. A pilot list of one Claude and one Codex
    profile, neither of which owns a live login.
-2. MacBook: quit the app. Export the pilot list.
-3. Studio: import. Start the app. For each pilot profile: it is in the
-   roster, it shows usage read after the import, and it can be made active
-   with its tool answering.
-4. MacBook, app still quit: `retire` with the pilot list. Start the app.
-   The fleet has its automatic switch back.
+2. MacBook: quit the app. Export the pilot list as the batch `pilot`.
+3. Studio: import, with the import record written to the drive. Start the
+   app. For each pilot profile: it is in the roster, it shows usage read
+   after the import, and it can be made active with its tool answering.
+4. MacBook, app still quit: `retire` with the pilot list and the import
+   record, dry first, then with `--delete`. Start the app. The fleet has its
+   automatic switch back.
 
 If the import refuses, nothing was written on the Studio and nothing is
 retired: the MacBook's app starts as it was. If a pilot profile is imported
@@ -491,9 +562,10 @@ use it.
 5. MacBook: every Claude Code, Codex and Grok session is stopped. In the app
    a staying profile is made active for each provider (section 4), Launch at
    login is turned off, the app is quit.
-6. Export the rest. Studio: quit the app, import, start the app, check.
-7. MacBook: `retire` the rest. After that its app may start again with the
-   profiles that stayed.
+6. Export the rest as the batch `fleet`. Studio: quit the app, import, start
+   the app, check.
+7. MacBook: `retire` the rest, dry first, then with `--delete`. After that
+   its app may start again with the profiles that stayed.
 
 From its export until its retire, a profile exists on both Macs. The rule in
 that window: the MacBook's app does not run.
