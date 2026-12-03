@@ -1,7 +1,7 @@
-# Plan: move profile sign-ins to another Mac (export and import)
+# Plan: move profile sign-ins to another Mac (export, import, retire)
 
 Status: plan, before any code. Base: `origin/main` d808876 (app 3.0.4, build 14).
-Branch: `worktree-profile-sign-in-export-import`.
+Branch: `feat/profile-sign-in-export-import`.
 
 ## 1. What this is for
 
@@ -9,11 +9,18 @@ The owner moves the fleet's profiles of this app from one Mac (the MacBook) to
 another (the Mac Studio) by his own hand, without signing in to each account
 again. His personal profiles stay on the MacBook. There is no export today.
 
+Three commands do it: an **export** on the MacBook, an **import** on the
+Studio, and, once a profile is seen working on the Studio, a **retire** on the
+MacBook that deletes that profile's old copies there. The third is the
+owner's decision of 3 December 2026 ("Tool removes them"): the MacBook's app
+starts again after the pilot while the fleet still runs there, and an old
+copy it could reach would be spent at its next refresh.
+
 This is red-list work by content: it handles every stored sign-in. The rules
 it is built under:
 
-1. No session ever holds a sign-in. The export and the import are run by the
-   owner's own hand. Tests use invented items in a throwaway keychain.
+1. No session ever holds a sign-in. Every command is run by the owner's own
+   hand. Tests use invented items in a throwaway keychain.
 2. The code never prints, logs or writes a secret outside its one bundle.
    Errors name a profile by label or id, never a value. The bundle is
    encrypted with a passphrase typed at a prompt. No network call.
@@ -138,7 +145,8 @@ name when a prime or a re-login needs one (`CodexPrimeCommand.home`,
   learns both again from its own reads; neither one lets a spent login be
   applied.
 
-Nothing on the MacBook is changed by the export: it reads only.
+Nothing on the MacBook is changed by the export: it reads only. What leaves
+the MacBook leaves by `retire` (5.10), on the owner's typed confirmation.
 
 ## 4. How the app saves the outgoing sign-in, and what follows from it
 
@@ -192,7 +200,8 @@ the per-profile check on the Studio are where it would show.
 
 All input a person types is read from the terminal (`/dev/tty`), never from
 an argument, an environment variable or a file. The tool makes no network
-call: it uses no URL loading and no socket.
+call: it uses no URL loading and no socket. With no command, or with `help`,
+it prints its usage and the app version whose storage it was built against.
 
 ### 5.1 `cuw-signin-move profiles [--template <path>] [--show-addresses]`
 
@@ -335,7 +344,45 @@ Every command takes `--sandbox <dir>`. With it, all three stores live under
 settings are the plist `<dir>/settings.plist`, the record is
 `<dir>/claude-redeemed-logins.json`. The app-alive check is skipped there and
 only there, because no real store can be reached. It exists for the tests
-and for a rehearsal with invented data.
+and for a rehearsal with invented data. Codex homes are looked for under
+`<dir>/.codex-accounts/` there.
+
+### 5.10 `cuw-signin-move retire --list <file>`
+
+Run on the Mac the profiles were exported from, after they are seen working
+on the other Mac. It deletes the listed profiles' stored sign-ins from this
+Mac, so nothing here can spend them. It is the only command that deletes, and
+it never reads a value.
+
+1. Refuse if the app's process is alive.
+2. Read the settings both ways and compare. Read and match the list by the
+   export's rules (5.2): an id that matches no profile stops the run.
+3. Refuse a listed profile that owns a live login. The app adopts a tool's
+   live login back into the profile whose account stamp matches it
+   (`adoptSystemLoginByIdentity`, `adoptCodexLoginByAccountId`), which would
+   put a sign-in back. The refusal says: make another profile active first.
+4. Print the plan and what it means: these profiles lose their sign-in on
+   this Mac, there is no undo, and it is only right once they work on the
+   other Mac. Ask the owner to type the number of profiles.
+5. For each listed profile, delete each of the five kinds and each `-v3bak`
+   (`security delete-generic-password -s … -a profile-credential`; exit 44
+   means it was not there). Then check that each is absent, without `-w`.
+6. For a listed Codex profile whose row has a `codexHomePath`: delete
+   `<that path>/auth.json`. It is a second copy of the same sign-in, and
+   `codex` run in that home would spend it. Only when the path, resolved,
+   lies inside `~/.codex-accounts/`, is not the default Codex home, and the
+   file is a regular file and not a link; otherwise it is left and named.
+   Nothing else in the home is touched.
+7. The rows, the flags, the pointers and the record on this Mac stay as they
+   are. A profile with no sign-in is skipped by the app's sweep and by the
+   auto-switch (`MenuBarManager.sweepPopulation`, `candidateRejection`:
+   both need `hasUsageCredentials`). The owner deletes the rows in the app
+   when he likes.
+8. Print, per profile, how many items went. Anything that could not be
+   deleted is named by profile and kind and the run ends with an error.
+
+It cannot check that the profiles work on the other Mac. That is the owner's
+check, and the typed confirmation says so.
 
 ## 6. Output and secrets
 
@@ -403,6 +450,12 @@ next run's setup deletes by the same command.
    existing item; a duplicate account; a damaged record.
 7. Rollback: a write that fails part-way leaves the target as it was.
 8. The login tag against a value computed with `/usr/bin/shasum`.
+9. Retire: the listed profiles' items of every kind and their `-v3bak` are
+   gone; a planted profile that is not listed keeps every item, byte for
+   byte; a listed profile that owns a live login is refused and nothing is
+   deleted; the app alive is refused; a Codex home's `auth.json` goes, its
+   other files stay; a `codexHomePath` outside `.codex-accounts`, the default
+   home, and a link in place of the file are each left alone.
 
 The real preferences path (the daemon) is not exercised by the tests: they
 would have to write a domain under the user's Library. It is the smallest
@@ -412,21 +465,51 @@ is the pilot.
 
 ## 8. The move, in outline (the full hand steps are a separate page)
 
-1. Both Macs: app 3.0.4 (14). Build the tool from this commit on each Mac, or
-   build once and compare the binary's SHA-256.
-2. Studio: start the app once, quit it.
-3. MacBook: `profiles --template`, the owner marks what moves.
-4. MacBook: stop every Claude Code, Codex and Grok session. In the app, make
-   a staying profile active for each provider, turn off Launch at login,
-   quit the app.
-5. **Pilot**: a list of one Claude and one Codex profile. Export, carry the
-   bundle across, import on the Studio, start the app there, confirm each
-   pilot profile shows fresh usage and can be made active. Quit the Studio's
-   app.
-6. The rest: export, carry, import, start the app on the Studio.
-7. The MacBook's app is not started again while it still holds the moved
-   profiles. The copies left in its Keychain are spent or will be; removing
-   them is a separate step, not part of this change.
+Before: both Macs run app 3.0.4 (14). The tool is built from this commit on
+each Mac, or built once and its binary's SHA-256 compared on the other. On
+the Studio the app is started once and quit (5.8).
+
+**The pilot. The fleet still runs on the MacBook; its app is quit for about
+fifteen minutes.**
+
+1. MacBook: `profiles --template`. A pilot list of one Claude and one Codex
+   profile, neither of which owns a live login.
+2. MacBook: quit the app. Export the pilot list.
+3. Studio: import. Start the app. For each pilot profile: it is in the
+   roster, it shows usage read after the import, and it can be made active
+   with its tool answering.
+4. MacBook, app still quit: `retire` with the pilot list. Start the app.
+   The fleet has its automatic switch back.
+
+If the import refuses, nothing was written on the Studio and nothing is
+retired: the MacBook's app starts as it was. If a pilot profile is imported
+and does not work, that account is signed in by hand on the Mac that will
+use it.
+
+**The rest, after the owner parks the fleet.**
+
+5. MacBook: every Claude Code, Codex and Grok session is stopped. In the app
+   a staying profile is made active for each provider (section 4), Launch at
+   login is turned off, the app is quit.
+6. Export the rest. Studio: quit the app, import, start the app, check.
+7. MacBook: `retire` the rest. After that its app may start again with the
+   profiles that stayed.
+
+From its export until its retire, a profile exists on both Macs. The rule in
+that window: the MacBook's app does not run.
+
+Two residuals, stated plainly:
+
+- A Claude Code session that was started while a profile was the active one
+  may still hold that profile's login in memory after a switch away from it
+  (CLAUDE.md, "Running sessions keep the previous owner's token for a
+  while"). If such a session renews that login after the export, the copy on
+  the Studio dies. For the rest of the fleet this cannot happen: every
+  session is stopped before the export. For the pilot the fleet is running,
+  so the pilot's Claude profile is one that has not been the active account
+  that day (the app's switch log shows which were).
+- The tool cannot know that a profile works on the Studio. Retiring one that
+  does not leaves that account with no working sign-in on either Mac.
 
 Recovery, plainly: a move that is interrupted, or a profile that does not
 work on the Studio, is repaired by signing that account in again by hand.
@@ -434,6 +517,7 @@ Nothing in the tool can make that impossible.
 
 ## 9. Out of scope
 
-- Removing the moved profiles from the MacBook.
+- Deleting the moved profiles' rows on the MacBook (the owner does that in
+  the app).
 - Moving app-wide settings.
 - Any change to the app.
