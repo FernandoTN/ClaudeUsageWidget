@@ -1,8 +1,13 @@
 # Plan: move Claude profile sign-ins to another Mac (export, import, retire)
 
-Status: plan, before any code. Base: `origin/main` d808876 (app 3.0.4, build 14).
-Branch: `feat/profile-sign-in-export-import`. This is the plan after review
-round 1; section 12 says what became of each finding.
+**Status: STOPPED, not built.** On 3 December 2026 the owner stopped this
+work after review round 2 (section 15) and signs the profiles in by hand. No
+code was written. This file is kept as the record of the design, its two
+review rounds and the measurements, for anyone who takes the idea up again.
+
+Base: `origin/main` d808876 (app 3.0.4, build 14). Branch:
+`feat/profile-sign-in-export-import`. The text below is the plan as review
+round 2 read it; section 12 says what became of each round 1 finding.
 
 ## 1. What this is for
 
@@ -884,3 +889,80 @@ Nothing in the tool can make that impossible.
   the app).
 - Moving app-wide settings.
 - Any change to the app.
+
+## 15. Review round 2, and why the work stopped
+
+Round 2 read the plan above. Codex: 3 critical, 15 major, 3 minor. The Opus
+checker on the same head: no critical, no major, 11 minor. Nothing was folded
+after it: the owner stopped the work.
+
+Codex's findings, in its own order:
+
+1. (critical) Rows carried byte for byte can carry a legacy plaintext
+   credential key (`claudeSessionKey`, `apiSessionKey`, `cliCredentialsJSON`)
+   into the other Mac's settings: the app's decoder ignores unknown keys.
+2. (critical) An account stamp can authorize moving the wrong person's
+   login: a listed row passes with a stamp and no account record for its
+   current credential; a dead flag is by profile, not by credential; two
+   incoming rows can share one login.
+3. (critical) A receipt proves possession of the opened bundle, not a real
+   import on the intended Mac: a sandbox import, or a second destination,
+   produces a receipt the real retire accepts.
+4. The Claude tool's login can sit under a hashed Keychain name or in the
+   second credentials file, unseen by the check.
+5. The importing Mac's owner profile may not hold the tool's current pair;
+   the first switch then loses it.
+6. A complete login can be past its server deadline
+   (`deadlineBlocksSwitch`).
+7. The app can start, write and exit between two process checks; the tool's
+   lock does not bind the app.
+8. Item dates are to the second, and the lookup and the delete are two
+   steps; the record is not bound to the user and the keychain file.
+9. The import's undo can delete an account entry that was there before.
+10. Crash recovery collides with the preflight's own refusals; the journal
+    has no per-item progress; the outline restarts the exporting Mac's app
+    after a partial import.
+11. Nothing checks that the manifest inside a bundle matches the payload
+    beside it.
+12. The keychain's path is put into the `security -i` line as text.
+13. Cleanup can remove a file the run did not create; `~/.claude.json` is
+    not a reserved path; the template is not created exclusively.
+14. A row with only a web session key is reported as a working profile.
+15. The pilot's evidence is weak at both ends (a 30-entry switch history; a
+    usage time that can advance without a successful read).
+16. Personal profiles are not protected independently of the list; an id
+    prefix can stand in for the label.
+17. "The only copy" can be false: bundle copies remain; the tool's live
+    store is not looked at on retire.
+18. Core dumps and files created and removed during a run are outside the
+    secrecy test.
+19. (minor) The dry export reads values while the app runs.
+20. (minor) Several descriptions of the source need correcting.
+21. (minor) The receipt's atomic replacement needs a staging file; the
+    passphrase reader's end-of-input case.
+
+The checker's minors include one that would have stopped every run: the
+Claude tool may keep its login under a hashed Keychain item name
+(`ClaudeCodeSyncService.resolveServiceName`).
+
+**Why it stopped.** Three kinds of finding came back in both rounds, after
+two rewrites, which says the plan was patching symptoms. Each has a closed
+fix, and each fix needs something beyond what this tool was allowed:
+
+- **Whose sign-in is this really.** Stamps and pointers can be wrong. The
+  certain test is to compare a one-way tag of every profile's stored login,
+  the ones that stay included, and of the Claude tool's own login. That
+  means reading every sign-in on the Mac in memory, not only the listed
+  ones.
+- **Did the other Mac really import it.** That needs a key made on the
+  importing Mac before the export, and one more crossing of the drive.
+- **The app can start in the middle.** Nothing outside the app can close
+  that. The app would have to honour the tool's lock, or the export and the
+  import would have to be part of the app.
+
+A later attempt should start from the third point: build it into the app,
+where one process is the only writer and can also ask the account service
+whose login a token is. What this attempt leaves that is still true: the
+measurements of section 11; the fact that the app's `Profile` decoder
+compiles outside the app from seven source files and six stand-ins; and the
+two review rounds as a checklist of what such a feature must answer.
